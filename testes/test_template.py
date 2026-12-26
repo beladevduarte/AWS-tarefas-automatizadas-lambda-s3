@@ -1,6 +1,5 @@
 """Cria a pilha no simulador e passa um arquivo por ela."""
 
-import json
 from pathlib import Path
 
 import boto3
@@ -12,6 +11,7 @@ from simular import evento_s3
 
 TEXTO = Path("template.yaml").read_text(encoding="utf-8")
 RECURSOS = cfn_yaml.loads(TEXTO)["Resources"]
+BUCKET = RECURSOS["Entrada"]["Properties"]
 
 
 @pytest.fixture
@@ -27,23 +27,31 @@ def pilha():
 
 def test_a_pilha_sobe_e_registra_um_arquivo(pilha, monkeypatch):
     monkeypatch.setenv("TABELA", pilha["Tabela"])
-    s3 = boto3.client("s3")
-    versao = s3.put_object(Bucket=pilha["Bucket"], Key="entrada/a.csv", Body=b"x,y\n1,2\n")["VersionId"]
-    app.handler(evento_s3(pilha["Bucket"], "entrada/a.csv", 8, versao=versao), None)
+    boto3.client("s3").put_object(Bucket=pilha["Bucket"], Key="entrada/a.csv", Body=b"x,y\n1,2\n")
+    app.handler(evento_s3(pilha["Bucket"], "entrada/a.csv", 8), None)
     item = boto3.resource("dynamodb").Table(pilha["Tabela"]).get_item(Key={"arquivo": "entrada/a.csv"})["Item"]
     assert item["linhas"] == 1
 
 
-def test_o_upload_na_pasta_entrada_aciona_a_funcao(pilha):
-    regras = boto3.client("s3").get_bucket_notification_configuration(Bucket=pilha["Bucket"])
-    (regra,) = regras["LambdaFunctionConfigurations"]
-    assert regra["LambdaFunctionArn"].endswith("lab-registrar")
-    assert "entrada/" in json.dumps(regra["Filter"])
+# O simulador ignora as opções abaixo ao criar o bucket, então elas são conferidas no modelo.
+def test_o_upload_na_pasta_entrada_aciona_a_funcao():
+    (regra,) = BUCKET["NotificationConfiguration"]["LambdaConfigurations"]
+    assert regra["Function"] == {"Fn::GetAtt": ["Funcao", "Arn"]}
+    assert regra["Filter"]["S3Key"]["Rules"] == [{"Name": "prefix", "Value": "entrada/"}]
 
 
-def test_o_bucket_nao_fica_publico(pilha):
-    bloqueio = boto3.client("s3").get_public_access_block(Bucket=pilha["Bucket"])
-    assert all(bloqueio["PublicAccessBlockConfiguration"].values())
+def test_o_bucket_e_privado_criptografado_e_guarda_versoes():
+    bloqueio = BUCKET["PublicAccessBlockConfiguration"]
+    assert len(bloqueio) == 4 and all(bloqueio.values())
+    assert BUCKET["VersioningConfiguration"]["Status"] == "Enabled"
+    assert BUCKET["BucketEncryption"]
+
+
+def test_permissoes_apontam_para_o_nome_do_bucket():
+    nome = BUCKET["BucketName"]["Fn::Sub"]
+    assert RECURSOS["PermissaoS3"]["Properties"]["SourceArn"]["Fn::Sub"].endswith(f":::{nome}")
+    leitura = RECURSOS["Papel"]["Properties"]["Policies"][0]["PolicyDocument"]["Statement"][0]
+    assert leitura["Resource"]["Fn::Sub"].endswith(f":::{nome}/entrada/*")
 
 
 def test_a_funcao_so_tem_as_permissoes_que_usa():

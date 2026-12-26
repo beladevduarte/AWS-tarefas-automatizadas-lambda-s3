@@ -1,0 +1,3 @@
+# O modelo passa antes pelo "aws cloudformation package", que troca a pasta src/ pelo pacote no S3.
+ignore_checks:
+  - W3002

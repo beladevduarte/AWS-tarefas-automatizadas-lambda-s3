@@ -73,7 +73,7 @@ Ao apagar a pilha, o bucket e a tabela **continuam existindo**, para não perder
 ## Limites
 
 - Esta versão foi testada no simulador e pelo verificador `cfn-lint`, mas ainda não em uma conta real.
-- O simulador não confere permissões do IAM nem dispara a função sozinho: os testes montam o evento e chamam a função.
+- O simulador não confere permissões do IAM nem dispara a função sozinho: os testes montam o evento e chamam a função. Gatilho, versões e bloqueio público são conferidos só no modelo.
 - Um arquivo apagado do bucket continua registrado na tabela.
 
 ## Origem
