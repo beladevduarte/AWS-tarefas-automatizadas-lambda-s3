@@ -1,0 +1,164 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: Registra no DynamoDB os dados de cada arquivo enviado ao S3.
+
+Resources:
+  # O nome é montado aqui, e não gerado, para evitar dependência circular:
+  # o bucket precisa da permissão, e a permissão precisa saber o nome do bucket.
+  Entrada:
+    Type: AWS::S3::Bucket
+    DependsOn: PermissaoS3
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub "${AWS::StackName}-entrada-${AWS::AccountId}"
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: limpar-versoes-antigas
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+      NotificationConfiguration:
+        LambdaConfigurations:
+          - Event: s3:ObjectCreated:*
+            Function: !GetAtt Funcao.Arn
+            Filter:
+              S3Key:
+                Rules:
+                  - Name: prefix
+                    Value: entrada/
+
+  SomenteHttps:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref Entrada
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: RecusarSemHttps
+            Effect: Deny
+            Principal: "*"
+            Action: s3:*
+            Resource:
+              - !GetAtt Entrada.Arn
+              - !Sub "${Entrada.Arn}/*"
+            Condition:
+              Bool:
+                aws:SecureTransport: "false"
+
+  Tabela:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - AttributeName: arquivo
+          AttributeType: S
+      KeySchema:
+        - AttributeName: arquivo
+          KeyType: HASH
+
+  Falhas:
+    Type: AWS::SQS::Queue
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      MessageRetentionPeriod: 1209600
+      SqsManagedSseEnabled: true
+
+  Papel:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              Service: lambda.amazonaws.com
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: somente-o-necessario
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:GetObjectVersion
+                Resource: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-entrada-${AWS::AccountId}/entrada/*"
+              - Effect: Allow
+                Action: dynamodb:PutItem
+                Resource: !GetAtt Tabela.Arn
+              - Effect: Allow
+                Action: sqs:SendMessage
+                Resource: !GetAtt Falhas.Arn
+              - Effect: Allow
+                Action:
+                  - logs:CreateLogStream
+                  - logs:PutLogEvents
+                Resource: !GetAtt Logs.Arn
+
+  Logs:
+    Type: AWS::Logs::LogGroup
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      LogGroupName: !Sub "/aws/lambda/${AWS::StackName}-registrar"
+      RetentionInDays: 14
+
+  Funcao:
+    Type: AWS::Lambda::Function
+    DependsOn: Logs
+    Properties:
+      FunctionName: !Sub "${AWS::StackName}-registrar"
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: app.handler
+      Code: src/
+      Role: !GetAtt Papel.Arn
+      MemorySize: 256
+      Timeout: 30
+      Environment:
+        Variables:
+          TABELA: !Ref Tabela
+
+  Reenvio:
+    Type: AWS::Lambda::EventInvokeConfig
+    Properties:
+      FunctionName: !Ref Funcao
+      Qualifier: $LATEST
+      MaximumRetryAttempts: 2
+      DestinationConfig:
+        OnFailure:
+          Destination: !GetAtt Falhas.Arn
+
+  PermissaoS3:
+    Type: AWS::Lambda::Permission
+    Properties:
+      FunctionName: !Ref Funcao
+      Action: lambda:InvokeFunction
+      Principal: s3.amazonaws.com
+      SourceAccount: !Ref AWS::AccountId
+      SourceArn: !Sub "arn:${AWS::Partition}:s3:::${AWS::StackName}-entrada-${AWS::AccountId}"
+
+Outputs:
+  Bucket:
+    Description: Envie os arquivos para a pasta entrada/ deste bucket.
+    Value: !Ref Entrada
+  Tabela:
+    Description: Onde os registros ficam.
+    Value: !Ref Tabela
+  FilaDeFalhas:
+    Description: Eventos que falharam depois de todas as tentativas.
+    Value: !Ref Falhas

@@ -1,0 +1,5 @@
+boto3>=1.40,<2
+cfn-lint>=1.38,<2
+moto[cloudformation,dynamodb,s3,sqs]>=5.1,<6
+pytest>=8.4,<10
+ruff>=0.13,<1
