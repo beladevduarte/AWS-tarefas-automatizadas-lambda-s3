@@ -18,6 +18,9 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - run: pip install -r requirements-dev.txt
       - run: ruff check .
-      - run: cfn-lint template.yaml
-      - run: pytest -v
-      - run: python simular.py exemplos/vendas.csv
+      - if: ${{ !cancelled() }}
+        run: cfn-lint template.yaml
+      - if: ${{ !cancelled() }}
+        run: pytest -v
+      - if: ${{ !cancelled() }}
+        run: python simular.py exemplos/vendas.csv

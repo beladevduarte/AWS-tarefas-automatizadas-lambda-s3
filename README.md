@@ -1,156 +1,85 @@
-# 🚀 AWS - Automação com Lambda Function e S3
+# Automação com AWS Lambda e S3
 
-## 📌 Descrição do Projeto
-Este projeto foi desenvolvido como parte do desafio da **DIO**, com o objetivo de **consolidar conhecimentos em automação de tarefas utilizando AWS Lambda e Amazon S3**, explorando a criação, integração e documentação de recursos em nuvem.  
+[![testes](https://github.com/beladevduarte/AWS-tarefas-automatizadas-lambda-s3/actions/workflows/testes.yml/badge.svg)](https://github.com/beladevduarte/AWS-tarefas-automatizadas-lambda-s3/actions/workflows/testes.yml)
 
-O projeto demonstra como eventos do **Amazon S3** podem acionar **funções Lambda** para processar arquivos automaticamente, registrando resultados e possibilitando integrações com outros serviços como **DynamoDB**.  
+Cada arquivo enviado a um bucket do S3 aciona uma função Lambda, que registra no DynamoDB o tamanho, a assinatura SHA-256 e, se for CSV, as colunas e a quantidade de linhas.
 
-Além disso, o projeto inclui práticas com **CloudFormation**, permitindo a criação de infraestrutura de forma automatizada, escalável e reprodutível.  
+```mermaid
+flowchart LR
+  A[Envio para entrada/] --> B[(S3)]
+  B -->|evento| C[Lambda]
+  C -->|lê a versão enviada| B
+  C -->|grava se for mais novo| D[(DynamoDB)]
+  C -.->|falhou 3 vezes| E[[Fila de falhas]]
+```
 
----
+Toda a infraestrutura está em um modelo do CloudFormation. Os testes rodam em um simulador na memória, sem conta da AWS.
 
-## 🎯 Objetivos de Aprendizagem
-Ao concluir este desafio, você será capaz de:  
+## Testar no seu computador
 
-- Aplicar conceitos de **serverless computing** utilizando AWS Lambda.  
-- Configurar **gatilhos de eventos no Amazon S3**.  
-- **Documentar processos técnicos** de forma clara e estruturada.  
-- Utilizar o **GitHub** como ferramenta para compartilhamento de conhecimento técnico.  
-- Entender como o **CloudFormation** auxilia na automação de recursos.  
-- Simular ambientes AWS localmente com **LocalStack**.  
+Com Python 3.11 ou mais novo:
 
----
+```bash
+pip install -r requirements-dev.txt
+python simular.py exemplos/vendas.csv
+pytest
+```
 
-## 🛠️ Arquitetura da Solução
+A simulação mostra o registro que iria para o DynamoDB:
 
-**Fluxo resumido**:  
-1. O usuário faz **upload de um arquivo** no bucket S3.  
-2. O evento de upload aciona uma **função Lambda**.  
-3. A função processa o arquivo (ex.: gera log, extrai dados, redimensiona imagem, etc.).  
-4. Opcionalmente, os resultados são armazenados no **DynamoDB**.  
+```json
+{
+  "arquivo": "entrada/vendas.csv",
+  "situacao": "ok",
+  "colunas": ["produto", "quantidade", "preco"],
+  "linhas": 3,
+  "linhas_irregulares": 0
+}
+```
 
-Usuário → S3 (Upload) → Lambda (Processamento) → DynamoDB (Metadados)
+O registro completo também traz bucket, tamanho, SHA-256, ordem do evento e horário.
 
+## O que pode dar errado, e o que a função faz
 
----
+| Situação | Tratamento |
+| --- | --- |
+| O S3 entrega o mesmo evento duas vezes | A segunda gravação é ignorada |
+| Os eventos chegam fora de ordem | O mais antigo não substitui o mais novo |
+| O arquivo é trocado antes de ser lido | A função lê a versão que gerou o evento |
+| O nome tem espaço ou acento | O nome é decodificado antes da leitura |
+| O arquivo passa de 10 MB | É registrado como `grande_demais`, sem ser lido |
+| O CSV está vazio, ilegível ou com colunas faltando | A situação fica no registro |
+| A AWS falha no meio do caminho | Há mais duas tentativas; depois, o evento vai para a fila de falhas |
 
-## ⚡ Serviços Utilizados
-- **Amazon S3** → Armazenamento de objetos.  
-- **AWS Lambda** → Funções serverless acionadas por eventos.  
-- **Amazon DynamoDB** → Armazenamento de metadados (opcional).  
-- **IAM** → Permissões e papéis para execução.  
-- **AWS CloudFormation** → Automação de criação de recursos.  
-- **LocalStack** → Ambiente local para testes de serviços AWS.  
+## Segurança
 
----
+- O bucket não aceita acesso público nem conexão sem HTTPS, e os arquivos são criptografados.
+- A função só pode ler a pasta `entrada/`, gravar nesta tabela, enviar para esta fila e escrever nos próprios logs. Um teste quebra se alguém ampliar essa lista.
+- Nenhuma credencial fica no código.
 
----
+## Publicar na AWS
 
-## 📝 Exemplo de Lambda Function (Python)
+Precisa da [AWS CLI](https://aws.amazon.com/cli/) configurada e de um bucket para guardar o pacote. Pode gerar cobrança, geralmente pequena para poucos arquivos.
 
-```python
-import json
+```bash
+aws cloudformation package --template-file template.yaml --s3-bucket SEU-BUCKET --output-template-file empacotado.yaml
+aws cloudformation deploy --template-file empacotado.yaml --stack-name registro-de-arquivos --capabilities CAPABILITY_IAM
+```
 
-def lambda_handler(event, context):
-    # Captura o nome do bucket e do arquivo enviado
-    bucket = event['Records'][0]['s3']['bucket']['name']
-    key = event['Records'][0]['s3']['object']['key']
+O nome da pilha entra no nome do bucket: use letras minúsculas, números e hífen, com até 40 caracteres.
 
-    print(f"Arquivo recebido: {key} no bucket: {bucket}")
+Ao apagar a pilha, o bucket e a tabela **continuam existindo**, para não perder dados. Apague os dois à mão se não precisar mais deles.
 
-    # Exemplo: resposta simples de sucesso
-    return {
-        'statusCode': 200,
-        'body': json.dumps(f"Arquivo {key} processado com sucesso no bucket {bucket}!")
-    }
+## Limites
 
-````
+- Esta versão foi testada no simulador e pelo verificador `cfn-lint`, mas ainda não em uma conta real.
+- O simulador não confere permissões do IAM nem dispara a função sozinho: os testes montam o evento e chamam a função.
+- Um arquivo apagado do bucket continua registrado na tabela.
 
-🏗️ Exemplo de Template CloudFormation (YAML)
-````
-AWSTemplateFormatVersion: "2010-09-09"
-Resources:
-  S3Bucket:
-    Type: AWS::S3::Bucket
-    Properties:
-      BucketName: lambda-s3-dio-desafio
+## Origem
 
-  LambdaExecutionRole:
-    Type: AWS::IAM::Role
-    Properties:
-      RoleName: LambdaExecutionRoleDIO
-      AssumeRolePolicyDocument:
-        Version: "2012-10-17"
-        Statement:
-          - Effect: Allow
-            Principal:
-              Service: lambda.amazonaws.com
-            Action: sts:AssumeRole
-      ManagedPolicyArns:
-        - arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole
+O projeto começou em outubro de 2025, em um desafio da DIO sobre Lambda e S3, com um README que explicava a ideia. Em dezembro de 2026, ganhou a função completa, a infraestrutura e os testes. O modelo antigo do README usava um recurso que não existe no CloudFormation e foi refeito.
 
-  LambdaFunction:
-    Type: AWS::Lambda::Function
-    Properties:
-      FunctionName: ProcessaUploadS3
-      Runtime: python3.9
-      Role: !GetAtt LambdaExecutionRole.Arn
-      Handler: lambda_function.lambda_handler
-      Code:
-        ZipFile: |
-          import json
-          def lambda_handler(event, context):
-              bucket = event['Records'][0]['s3']['bucket']['name']
-              key = event['Records'][0]['s3']['object']['key']
-              print(f"Arquivo {key} processado do bucket {bucket}")
-              return {"statusCode": 200, "body": "Processado com sucesso"}
+## Licença
 
-  S3BucketNotification:
-    Type: AWS::S3::BucketNotification
-    Properties:
-      Bucket: !Ref S3Bucket
-      NotificationConfiguration:
-        LambdaConfigurations:
-          - Event: "s3:ObjectCreated:*"
-            Function: !GetAtt LambdaFunction.Arn
-
-````
-🖥️ Exemplo com LocalStack
-
-Criar bucket no LocalStack:
-````
-awslocal s3 mb s3://meu-bucket-local
-
-````
-Criar função Lambda:
-````
-awslocal lambda create-function \
-  --function-name HelloWorld \
-  --runtime python3.9 \
-  --role arn:aws:iam::000000000000:role/lambda-role \
-  --handler lambda_function.lambda_handler \
-  --zip-file fileb://function.zip
-
-````
-📘 Anotações e Insights
-
-
-O S3 é ideal para armazenamento de objetos, com alta durabilidade e escalabilidade.
-
-O Lambda elimina a necessidade de servidores, cobrando apenas pela execução.
-
-A combinação S3 + Lambda + DynamoDB cria pipelines de dados altamente automatizados.
-
-O CloudFormation facilita a padronização e automação da infraestrutura.
-
-O LocalStack é excelente para reduzir custos e testar localmente.
-
-
-✅ Conclusão
-
-Este desafio consolidou os principais conceitos de automação em nuvem com AWS, 
-explorando como eventos podem disparar funções serverless para processar dados de forma rápida, 
-escalável e sem gerenciamento de servidores.
-
-O projeto serve como base para implementações reais, podendo ser expandido
-com integrações a APIs, workflows de dados e monitoramento com CloudWatch.
+Todos os direitos reservados. O código está público para leitura e avaliação; para reutilizar, peça autorização. Veja o arquivo [LICENSE](LICENSE).

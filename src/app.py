@@ -6,7 +6,7 @@ import io
 import json
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import unquote_plus
 
 import boto3
@@ -51,7 +51,7 @@ def descrever(s3, registro):
         "bucket": bucket,
         "ordem": ordem(objeto["sequencer"]),
         "bytes": objeto["size"],
-        "processado_em": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "processado_em": datetime.now(UTC).isoformat(timespec="seconds"),
     }
     if objeto["size"] > LIMITE_BYTES:
         return item | {"situacao": "grande_demais"}
@@ -89,5 +89,6 @@ def handler(evento, _contexto):
         novo = salvar(tabela, item)
         gravados += novo
         ignorados += not novo
-        log.info(json.dumps({"arquivo": item["arquivo"], "situacao": item["situacao"], "gravado": novo}, ensure_ascii=False))
+        resumo = {"arquivo": item["arquivo"], "situacao": item["situacao"], "gravado": novo}
+        log.info(json.dumps(resumo, ensure_ascii=False))
     return {"gravados": gravados, "ignorados": ignorados}
